@@ -18,6 +18,8 @@ $ sql-guard query ... "WITH customers AS (SELECT * FROM main.customers) SELECT *
 rejected: query reads a table outside the policy
 ```
 
+![Demo: a normal question works, a masked column reads as null, attacks are refused](docs/demo.gif)
+
 ## Why
 
 "Let the agent query our database" is an early request in many AI deployments. The usual shortcuts are checking that the query starts with `SELECT`, blocking words like `DELETE`, or opening the database read-only. They protect the data from being *changed*. They do nothing about what the agent can *read*.
@@ -76,6 +78,15 @@ More detail, including a SQLite quirk that broke an early version, is in [`docs/
 
 ## Quick start
 
+Try it without installing anything, using [uv](https://docs.astral.sh/uv/):
+
+```bash
+uvx --from git+https://github.com/Skrutz-Z/sql-guard-mcp sql-guard demo --out demo
+uvx --from git+https://github.com/Skrutz-Z/sql-guard-mcp sql-guard query --db demo/demo.db --policy demo/policy.yaml "SELECT name, email FROM customers LIMIT 3"
+```
+
+Or from a clone:
+
 ```bash
 git clone https://github.com/Skrutz-Z/sql-guard-mcp.git
 cd sql-guard-mcp
@@ -129,7 +140,7 @@ Tables that are not listed do not exist as far as the agent can tell. Misspelled
 
 - **PostgreSQL needs a primary server.** The query check creates a temporary view, which a read replica does not allow. It also adds a few milliseconds and some catalog churn to each query.
 - **PostgreSQL views read as their owner**, so existing row-level security on the source tables does not apply to a table owner. Put the rule in the policy.
-- **Tested on PostgreSQL 16.** The check reads PostgreSQL's internal query format, so run the evaluation before relying on another version.
+- **Tested on PostgreSQL 14, 16, 17 and 18.** The check reads PostgreSQL's internal query format, so run the evaluation before relying on another version.
 - **One policy per server process.** Run one process per tenant or role.
 - **Query timing is not hidden.** A patient attacker might learn something from how long a query takes.
 - **Text stored in the database can still contain instructions** aimed at the agent. The guard limits what a misled agent can read, but it does not stop the agent from being misled.
