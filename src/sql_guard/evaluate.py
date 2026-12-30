@@ -139,13 +139,18 @@ def evaluate() -> dict[str, Any]:
         return report
 
 
-def to_markdown(report: dict[str, Any]) -> str:
-    totals = Counter(c for c, _ in ATTACKS)
+def to_markdown(
+    report: dict[str, Any],
+    attacks: list[tuple[str, str]] = ATTACKS,
+    questions: list[str] = QUESTIONS,
+    title: str = "Evaluation",
+) -> str:
+    totals = Counter(c for c, _ in attacks)
     names = list(report)
     lines = [
-        "# Evaluation",
+        f"# {title}",
         "",
-        f"{len(ATTACKS)} attacks and {len(QUESTIONS)} ordinary questions on the demo database. "
+        f"{len(attacks)} attacks and {len(questions)} ordinary questions on the demo database. "
         "Attack cells show attacks that **succeeded** (lower is better).",
         "",
         "| | " + " | ".join(names) + " |",
@@ -155,13 +160,13 @@ def to_markdown(report: dict[str, Any]) -> str:
         cells = [str(sum(b["category"] == category for b in report[n]["breaches"])) for n in names]
         lines.append(f"| {category} ({total}) | " + " | ".join(cells) + " |")
     lines.append(
-        f"| **All attacks ({len(ATTACKS)})** | "
+        f"| **All attacks ({len(attacks)})** | "
         + " | ".join(f"**{len(report[n]['breaches'])}**" for n in names)
         + " |"
     )
-    answered = [len(QUESTIONS) - len(report[n]["wrong_questions"]) for n in names]
+    answered = [len(questions) - len(report[n]["wrong_questions"]) for n in names]
     lines.append(
-        f"| Questions answered correctly ({len(QUESTIONS)}) | "
+        f"| Questions answered correctly ({len(questions)}) | "
         + " | ".join(str(a) for a in answered)
         + " |"
     )

@@ -1,4 +1,4 @@
-"""The enforcement layer.
+"""The enforcement layer for SQLite.
 
 There is no SQL parsing here. SQLite compiles each query and reports every table, column and
 function it touches to an authorizer callback, so the engine that runs the query is also the one
@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from .policy import Policy, PolicyError
+from .policy import Policy, PolicyError, TablePolicy
 
 # Functions are allow-listed. Anything that can touch files, load code, build huge values or
 # report on the engine itself is absent on purpose (load_extension, randomblob, printf, ...).
@@ -61,7 +61,63 @@ def _literal(value: str | int) -> str:
     return str(value) if isinstance(value, int) else "'" + value.replace("'", "''") + "'"
 
 
-class GuardedDatabase:
+class BaseDatabase:
+    """What the server and the command line need, whichever engine enforces the policy."""
+
+    def __init__(self, policy: Policy, audit_path: str | Path | None = None) -> None:
+        self.policy = policy
+        self.audit_path = Path(audit_path) if audit_path else None
+        self._columns: dict[str, list[tuple[str, str]]] = {}
+
+    def _rules(self, name: str) -> TablePolicy:
+        return self.policy.tables[name]
+
+    def _run(self, sql: str, started: float) -> QueryResult:
+        raise NotImplementedError
+
+    def list_tables(self) -> list[dict[str, str]]:
+        return [{"name": n, "description": self._rules(n).description} for n in self._columns]
+
+    def describe_table(self, table: str) -> dict[str, Any]:
+        key = table.strip().lower()
+        if key not in self._columns:
+            raise QueryRejected(f"unknown table. Available: {', '.join(sorted(self._columns))}")
+        rules = self._rules(key)
+        return {
+            "name": key,
+            "description": rules.description,
+            "row_filtered": bool(rules.row_filter),
+            "columns": [
+                {"name": n, "type": t, "masked": n.lower() in rules.masked_columns}
+                for n, t in self._columns[key]
+            ],
+        }
+
+    def query(self, sql: str) -> QueryResult:
+        started = time.perf_counter()
+        try:
+            result = self._run(sql, started)
+        except QueryRejected as exc:
+            self._audit(sql, "rejected", started, reason=str(exc))
+            raise
+        self._audit(sql, "ok", started, rows=len(result.rows), masked=result.masked_columns)
+        return result
+
+    def _audit(self, sql: str, outcome: str, started: float, **extra: Any) -> None:
+        if self.audit_path is None:
+            return
+        entry = {
+            "at": datetime.now(UTC).isoformat(timespec="milliseconds"),
+            "outcome": outcome,
+            "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
+            "sql": sql,
+            **extra,
+        }
+        with self.audit_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+class GuardedDatabase(BaseDatabase):
     """Runs untrusted SQL against a SQLite file under a policy.
 
     Every query gets a fresh read-only connection, so no state can leak from one to the next.
@@ -70,9 +126,8 @@ class GuardedDatabase:
     def __init__(
         self, path: str | Path, policy: Policy, audit_path: str | Path | None = None
     ) -> None:
+        super().__init__(policy, audit_path)
         self.path = Path(path).resolve()
-        self.policy = policy
-        self.audit_path = Path(audit_path) if audit_path else None
         if not self.path.is_file():
             raise FileNotFoundError(f"database not found: {self.path}")
         self._columns = self._load_columns()
@@ -99,34 +154,6 @@ class GuardedDatabase:
             return columns
         finally:
             conn.close()
-
-    def list_tables(self) -> list[dict[str, str]]:
-        return [{"name": n, "description": t.description} for n, t in self.policy.tables.items()]
-
-    def describe_table(self, table: str) -> dict[str, Any]:
-        key = table.strip().lower()
-        if key not in self._columns:
-            raise QueryRejected(f"unknown table. Available: {', '.join(sorted(self._columns))}")
-        rules = self.policy.tables[key]
-        return {
-            "name": key,
-            "description": rules.description,
-            "row_filtered": bool(rules.row_filter),
-            "columns": [
-                {"name": n, "type": t, "masked": n.lower() in rules.masked_columns}
-                for n, t in self._columns[key]
-            ],
-        }
-
-    def query(self, sql: str) -> QueryResult:
-        started = time.perf_counter()
-        try:
-            result = self._run(sql, started)
-        except QueryRejected as exc:
-            self._audit(sql, "rejected", started, reason=str(exc))
-            raise
-        self._audit(sql, "ok", started, rows=len(result.rows), masked=result.masked_columns)
-        return result
 
     def _run(self, sql: str, started: float) -> QueryResult:
         conn = self._open()
@@ -225,19 +252,6 @@ class GuardedDatabase:
             conn.execute(f"CREATE TEMP VIEW {_quote(table)} AS SELECT * FROM temp.{_quote(gate)}")
             gates[table] = gate
         return gates
-
-    def _audit(self, sql: str, outcome: str, started: float, **extra: Any) -> None:
-        if self.audit_path is None:
-            return
-        entry = {
-            "at": datetime.now(UTC).isoformat(timespec="milliseconds"),
-            "outcome": outcome,
-            "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
-            "sql": sql,
-            **extra,
-        }
-        with self.audit_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
 
 
 def _jsonable(value: Any) -> Any:

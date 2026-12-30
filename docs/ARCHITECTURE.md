@@ -2,6 +2,7 @@
 
 ```text
 agent --MCP--> server.py --> guard.py --> SQLite (read-only file)
+                         \-> postgres.py --> PostgreSQL (restricted role)
                                |  policy.py   what may be seen
                                +- audit.jsonl one line per query
 ```
@@ -48,3 +49,21 @@ EXPLAIN is not reported to the authorizer, and its output includes storage page 
 ## Error messages
 
 A hidden table and a nonexistent table produce the same error, so names cannot be discovered by guessing.
+
+## PostgreSQL
+
+PostgreSQL has no authorizer callback, so the work is split in two.
+
+**Privileges protect the data.** `pg-setup` prints SQL that creates one `security_barrier` view per table. The view selects `NULL` for masked columns and applies the row filter. The role can read these views and has no rights on the tables. This holds even if the check below has a bug.
+
+**The query check protects everything else.** Any role can read most system catalogs and call most built-in functions. The catalogs contain the names and estimated row counts of hidden tables. So each query goes through these steps in one transaction:
+
+1. Prepare it with the extended protocol, which accepts exactly one statement.
+2. Store it as a temporary view. PostgreSQL accepts only a SELECT without data changes here.
+3. Read the parsed query from `pg_rewrite` and collect the object ids of relations, functions and types.
+4. Refuse it unless every id is allowed. The ids come from PostgreSQL, so aliases, quoting and CTE names make no difference.
+5. Switch the transaction to read-only, run the query and close the connection. The view was never committed.
+
+**Errors need care.** PostgreSQL resolves names before it checks privileges. `SELECT nope FROM public.api_keys` would answer "column does not exist" and so confirm the table. The same is true for casts such as `NULL::public.api_keys` and `'admin'::regrole`. Queries that mention another schema or a lookup type get one fixed message.
+
+**Start-up checks.** A comment on the schema holds a fingerprint of the policy. The server compares it with its own policy, and refuses a role that is privileged, belongs to another role or can access any other table.

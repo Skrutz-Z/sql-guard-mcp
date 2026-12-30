@@ -3,7 +3,7 @@
 from .guard import GuardedDatabase, QueryRejected, QueryResult
 from .policy import Policy, PolicyError, TablePolicy
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 __all__ = [
     "GuardedDatabase",
     "Policy",
